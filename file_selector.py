@@ -1,0 +1,124 @@
+import os
+import re
+from typing import Optional, List, Tuple
+from datetime import datetime
+import logging
+
+logger = logging.getLogger(__name__)
+
+class FileSelector:
+    """文件选择器，用于选择最新版本的文件"""
+    
+    def __init__(self, base_dir: str):
+        self.base_dir = base_dir
+        
+    def select_target_file(self) -> Optional[str]:
+        """选择最新的门店分货明细文件（括号内数字最大的）"""
+        pattern = r"分货导出-太力商城门店分货明细 \((\d+)\)"
+        # 排除已经增强的文件
+        files = [f for f in self._get_matching_files(pattern, r"\((\d+)\)") 
+                 if "_增强" not in f[0]]
+        
+        if not files:
+            logger.warning("未找到门店分货明细文件")
+            return None
+            
+        # 按括号内数字排序，选择最大的
+        sorted_files = sorted(files, key=lambda x: int(x[1]), reverse=True)
+        selected_file = sorted_files[0][0]
+        logger.info(f"选择目标文件: {selected_file} (版本号: {sorted_files[0][1]})")
+        return os.path.join(self.base_dir, selected_file)
+    
+    def select_product_mapping_file(self) -> Optional[str]:
+        """选择最新的商品映射文件（日期最新）"""
+        pattern = r"太力商品映射-(\d{8})"
+        files = self._get_matching_files(pattern, r"-(\d{8})")
+        
+        if not files:
+            logger.warning("未找到商品映射文件")
+            return None
+            
+        # 按日期排序，选择最新的
+        sorted_files = sorted(files, key=lambda x: x[1], reverse=True)
+        selected_file = sorted_files[0][0]
+        logger.info(f"选择商品映射文件: {selected_file} (日期: {sorted_files[0][1]})")
+        return os.path.join(self.base_dir, selected_file)
+    
+    def select_store_mapping_file(self) -> Optional[str]:
+        """选择门店对应表文件"""
+        files = [f for f in os.listdir(self.base_dir) 
+                if "太力门店-本地门店对应表" in f and 
+                not f.startswith('.~') and  # 排除临时文件
+                (f.endswith('.xls') or f.endswith('.xlsx'))]
+        
+        if not files:
+            logger.warning("未找到门店对应表文件")
+            return None
+            
+        # 如果有多个，选择修改时间最新的
+        if len(files) > 1:
+            files_with_time = [(f, os.path.getmtime(os.path.join(self.base_dir, f))) 
+                              for f in files]
+            files_with_time.sort(key=lambda x: x[1], reverse=True)
+            selected_file = files_with_time[0][0]
+        else:
+            selected_file = files[0]
+            
+        logger.info(f"选择门店对应表文件: {selected_file}")
+        return os.path.join(self.base_dir, selected_file)
+    
+    def select_sales_analysis_file(self) -> Optional[str]:
+        """选择最新的热销分析文件（日期最新）"""
+        pattern = r"热销商品分析\(门店\+商品sku维度\)-(\d{8})"
+        files = self._get_matching_files(pattern, r"-(\d{8})")
+        
+        if not files:
+            logger.warning("未找到热销分析文件")
+            return None
+            
+        # 按日期排序，选择最新的
+        sorted_files = sorted(files, key=lambda x: x[1], reverse=True)
+        selected_file = sorted_files[0][0]
+        logger.info(f"选择热销分析文件: {selected_file} (日期: {sorted_files[0][1]})")
+        return os.path.join(self.base_dir, selected_file)
+    
+    def _get_matching_files(self, name_pattern: str, extract_pattern: str) -> List[Tuple[str, str]]:
+        """获取匹配特定模式的文件列表"""
+        matching_files = []
+        
+        try:
+            for filename in os.listdir(self.base_dir):
+                if not (filename.endswith('.xls') or filename.endswith('.xlsx')):
+                    continue
+                    
+                if re.search(name_pattern, filename):
+                    match = re.search(extract_pattern, filename)
+                    if match:
+                        matching_files.append((filename, match.group(1)))
+        except Exception as e:
+            logger.error(f"读取文件夹失败: {e}")
+            
+        return matching_files
+    
+    def select_all_files(self) -> dict:
+        """选择所有需要的文件"""
+        files = {
+            "target": self.select_target_file(),
+            "product_mapping": self.select_product_mapping_file(),
+            "store_mapping": self.select_store_mapping_file(),
+            "sales_analysis": self.select_sales_analysis_file()
+        }
+        
+        # 检查必要文件（store_mapping可选）
+        essential_files = ["target", "product_mapping", "sales_analysis"]
+        missing_essential = [k for k in essential_files if files[k] is None]
+        
+        if missing_essential:
+            logger.error(f"缺少必要文件: {missing_essential}")
+            raise FileNotFoundError(f"缺少必要文件: {missing_essential}")
+        
+        # 如果没有门店对应表，警告但继续
+        if files["store_mapping"] is None:
+            logger.warning("未找到门店对应表，将使用原始门店名称进行匹配")
+            
+        return files
