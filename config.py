@@ -7,9 +7,11 @@ BASE_DIR = os.path.expanduser("~/Desktop/拆弹专家")
 # 文件名模式
 FILE_PATTERNS = {
     "target": "分货导出-太力商城门店分货明细",
+    "customer_target": "分货导出-太力商城客户分货明细",
     "product_mapping": "太力商品映射",
     "store_mapping": "太力门店-本地门店对应表",
-    "sales_analysis": "热销商品分析(门店+商品sku维度)"
+    "sales_analysis": "热销商品分析(门店+商品sku维度)",
+    "channel_stores": "渠道门店列表"
 }
 
 # 列映射配置
@@ -19,6 +21,11 @@ COLUMN_MAPPING = {
         "model": "E", 
         "color": "G",
         "new_columns_start": "M"
+    },
+    "customer_target": {
+        "model": "C",
+        "color": "E",
+        "new_columns_start": "K"
     },
     "product_mapping": {
         "taili_product_name": "B",
@@ -43,6 +50,14 @@ NEW_COLUMNS = {
     "N": "销量",
     "O": "库销比",
     "P": "现货合计"
+}
+
+# 客户文件新增列配置
+CUSTOMER_NEW_COLUMNS = {
+    "K": "sku_id",
+    "L": "销量",
+    "M": "库销比",
+    "N": "现货合计"
 }
 
 # 日志配置

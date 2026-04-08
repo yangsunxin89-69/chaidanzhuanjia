@@ -5,8 +5,8 @@ import logging
 import os
 from typing import Dict, Any
 
-from config import NEW_COLUMNS, OUTPUT_CONFIG, PERFORMANCE_CONFIG
-from data_matcher import DataMatcher
+from config import NEW_COLUMNS, CUSTOMER_NEW_COLUMNS, OUTPUT_CONFIG, PERFORMANCE_CONFIG
+from data_matcher import DataMatcher, CustomerDataMatcher
 from excel_handler import create_handler
 
 logger = logging.getLogger(__name__)
@@ -212,3 +212,155 @@ class ExcelProcessor:
             print("\n销售数据未匹配示例（前5条）:")
             for record in unmatched_summary['details']['sales'][:5]:
                 print(f"  行{record['row']}: 门店={record['store']}, 原因={record['reason']}")
+
+
+class CustomerExcelProcessor(ExcelProcessor):
+    """客户分货Excel处理器"""
+    
+    def __init__(self, target_file: str, reference_files: Dict[str, str]):
+        """初始化客户处理器"""
+        # 注意：这里不调用父类__init__，因为需要使用不同的matcher
+        self.target_file = target_file
+        self.reference_files = reference_files
+        self.matcher = CustomerDataMatcher()  # 使用客户数据匹配器
+        self.handler = None
+        self.target_df = None
+        self.is_xls = target_file.lower().endswith('.xls')
+        self.stats = {
+            "total_rows": 0,
+            "sku_matched": 0,
+            "sales_matched": 0,
+            "processing_time": 0
+        }
+    
+    def _load_reference_data(self):
+        """加载参考数据（包括渠道门店列表）"""
+        logger.info("加载参考数据...")
+        self.matcher.load_reference_data(
+            self.reference_files["product_mapping"],
+            None,  # 客户文件不需要门店对应表
+            self.reference_files["sales_analysis"]
+        )
+        
+        # 加载渠道门店列表
+        if "channel_stores" in self.reference_files:
+            self.matcher.load_channel_stores(self.reference_files["channel_stores"])
+    
+    def _process_data(self):
+        """处理数据（客户文件专用）"""
+        logger.info("开始处理客户分货数据...")
+        
+        self._set_headers()
+        
+        for idx in range(len(self.target_df)):
+            excel_row = idx + 3  # 数据从第4行开始
+            
+            if idx % 100 == 0 and idx > 0:
+                logger.info(f"已处理 {idx}/{self.stats['total_rows']} 行")
+            
+            try:
+                row_data = self.target_df.iloc[idx]
+                
+                # 客户文件：机型在C列（索引2），颜色在E列（索引4）
+                model = str(row_data.iloc[2]) if pd.notna(row_data.iloc[2]) else ""
+                color = str(row_data.iloc[4]) if pd.notna(row_data.iloc[4]) else ""
+                
+                # 匹配SKU ID
+                sku_id = self.matcher.match_sku_id(model, color, excel_row + 1)
+                if sku_id != "未匹配":
+                    self.stats["sku_matched"] += 1
+                
+                # 匹配聚合的销售数据
+                sales_volume, inventory_ratio, stock_total = self.matcher.match_aggregated_sales_data(
+                    sku_id, excel_row + 1
+                )
+                if sales_volume != "未匹配":
+                    self.stats["sales_matched"] += 1
+                
+                # 填充数据到Excel
+                self._fill_row_data(excel_row, sku_id, sales_volume, inventory_ratio, stock_total)
+                
+            except Exception as e:
+                logger.error(f"处理第 {excel_row + 1} 行时出错: {e}")
+                self._fill_row_data(excel_row, "错误", "错误", "错误", "错误")
+        
+        logger.info("客户数据处理完成")
+    
+    def _set_headers(self):
+        """设置新列的标题（K-N列）"""
+        logger.info("设置客户文件列标题...")
+        
+        # 创建标题样式（蓝色背景#00D1FF）
+        header_style = self.handler.create_header_style()
+        
+        # 客户文件：K-N列对应索引10-13
+        col_indices = {'K': 10, 'L': 11, 'M': 12, 'N': 13}
+        for col_letter, header_text in CUSTOMER_NEW_COLUMNS.items():
+            col_idx = col_indices[col_letter]
+            self.handler.set_cell_value(2, col_idx, header_text, header_style)
+            # 设置列宽为3.5厘米
+            self.handler.set_column_width(col_idx, 3.5)
+    
+    def _fill_row_data(self, row_idx: int, sku_id: str, sales_volume: str, 
+                      inventory_ratio: str, stock_total: str):
+        """填充一行数据（客户文件：K-N列）"""
+        yellow_style = self.handler.create_yellow_style()
+        normal_style = self.handler.create_normal_style()
+        
+        # 客户文件列索引：K=10, L=11, M=12, N=13
+        values = [
+            (10, sku_id, sku_id == "未匹配"),
+            (11, sales_volume, sales_volume == "未匹配"),
+            (12, inventory_ratio, inventory_ratio == "未匹配"),
+            (13, stock_total, stock_total == "未匹配")
+        ]
+        
+        for col_idx, value, needs_highlight in values:
+            if needs_highlight:
+                self.handler.set_cell_value(row_idx, col_idx, value, yellow_style)
+            else:
+                self.handler.set_cell_value(row_idx, col_idx, value, normal_style)
+    
+    def _print_statistics(self):
+        """打印处理统计信息（客户专用）"""
+        unmatched_summary = self.matcher.get_unmatched_summary()
+        store_stats = self.matcher.get_store_statistics() if hasattr(self.matcher, 'get_store_statistics') else {}
+        
+        print("\n" + "="*60)
+        print("客户分货处理统计")
+        print("="*60)
+        print(f"文件格式: {'.xls' if self.is_xls else '.xlsx'}")
+        print(f"总行数: {self.stats['total_rows']}")
+        print(f"SKU匹配成功: {self.stats['sku_matched']} / {self.stats['total_rows']}")
+        print(f"销售数据匹配成功: {self.stats['sales_matched']} / {self.stats['total_rows']}")
+        print(f"SKU未匹配: {unmatched_summary['sku_unmatched']}")
+        print(f"销售数据未匹配: {unmatched_summary['sales_unmatched']}")
+        print(f"处理时间: {self.stats['processing_time']:.2f} 秒")
+        
+        # 输出统计天数
+        if hasattr(self.matcher, 'statistical_days') and self.matcher.statistical_days:
+            print(f"统计天数: {self.matcher.statistical_days:.2f} 天")
+        
+        # 输出门店统计
+        if store_stats:
+            print("\n门店统计:")
+            print(f"  - 销售数据总门店数: {store_stats.get('total_stores_in_sales', 0)}")
+            print(f"  - 渠道门店数: {store_stats.get('channel_stores_count', 0)}")
+            print(f"  - 实际参与统计门店: {store_stats.get('included_stores_count', 0)}")
+            print(f"  - 剔除非渠道门店: {store_stats.get('excluded_stores_count', 0)}")
+            print(f"  - 覆盖率: {store_stats.get('coverage_rate', 0):.1f}%")
+        
+        print("="*60)
+        
+        if unmatched_summary['sku_unmatched'] > 0:
+            print("\nSKU未匹配示例（前5条）:")
+            for record in unmatched_summary['details']['sku'][:5]:
+                print(f"  行{record['row']}: 机型={record['model']}, 颜色={record['color']}")
+        
+        if unmatched_summary['sales_unmatched'] > 0:
+            print("\n销售数据未匹配示例（前5条）:")
+            for record in unmatched_summary['details']['sales'][:5]:
+                if 'sku_id' in record:
+                    print(f"  行{record['row']}: SKU={record['sku_id']}, 原因={record['reason']}")
+                else:
+                    print(f"  行{record['row']}: 原因={record['reason']}")
